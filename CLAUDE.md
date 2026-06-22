@@ -1,19 +1,20 @@
 # FluidNC Sender
 
-A desktop GUI app (Python/Tkinter) for controlling CNC machines running FluidNC firmware over serial (USB).
+A desktop GUI app (Python/CustomTkinter) for controlling CNC machines running FluidNC firmware over serial (USB).
+Retro 80s green-on-black CRT aesthetic.
 
 ## What it does
 - Connects to a FluidNC controller over serial at 115200 baud
 - Streams G-code files line-by-line, waiting for `ok` before each next line
-- Manages SD card files: list, run, upload via XMODEM, or stream locally via `$SD/Show`
+- Manages SD card files: list, run, upload via XMODEM
 - Handles M0/M01 program pauses with a resume prompt
-- Dark GitHub-style UI
+- Jogging: pulsed continuous motion (150ms intervals) + `0x85` cancel on release
 
 ## Project layout
-- `app.py` — entire application, ~1000 lines, two classes:
-  - `FluidNCApp` — main window, serial I/O, streaming engine
-  - `SDCardWindow` — SD card browser popup
-- `FluidNC Sender.command` — macOS launcher script
+- `app.py` — entire application (~800 lines), single class `FluidNCApp`
+- `fluidnc_protocol.md` — serial protocol reference (commands, jogging, SD, streaming)
+- `FluidNC Sender.app` — macOS double-click launcher
+- `FluidNC Sender.command` — fallback terminal launcher
 - `fluidnc_sender.log` — runtime log (not committed)
 
 ## Key architecture notes

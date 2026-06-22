@@ -136,11 +136,13 @@ class FluidNCApp(ctk.CTk):
         self._jog_active_axis: Optional[str] = None
         self._jog_active_dir:  Optional[int] = None
         self._keys_down: set[str] = set()
+        self._mpos = [0.0, 0.0, 0.0]  # machine position X Y Z
 
         self._build()
         self._apply_state()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(50, self._drain)
+        self.after(200, self._poll_status)
 
     def _build(self):
         # ── Top bar ──────────────────────────────────────────────────────────
@@ -215,9 +217,9 @@ class FluidNCApp(ctk.CTk):
         # Bottom row: SD card left, Jog right
         bottom_row = tk.Frame(right, bg=BLACK)
         bottom_row.pack(fill="both", expand=True)
-        self._build_sd_panel(bottom_row)
-        tk.Frame(bottom_row, bg=DIM, width=1).pack(side="left", fill="y")
         self._build_jog_panel(bottom_row)
+        tk.Frame(bottom_row, bg=DIM, width=1).pack(side="left", fill="y")
+        self._build_sd_panel(bottom_row)
 
         sep(self, DIM)
 
@@ -261,9 +263,188 @@ class FluidNCApp(ctk.CTk):
         ctk.CTkButton(cmd_row, text="GO", font=FONT_SM, width=44,
                       command=self._send_cmd, **BTN_HOT).pack(side="right", padx=(4, 0))
 
+    # Status report regex: <State|MPos:x,y,z|...> or <State|WPos:x,y,z|WCO:x,y,z|...>
+    _STATUS_RE = re.compile(
+        r'<[^|]+\|(?:MPos|WPos):([+-]?\d+\.?\d*),([+-]?\d+\.?\d*),([+-]?\d+\.?\d*)'
+        r'(?:\|[^|]*)*(?:\|WCO:([+-]?\d+\.?\d*),([+-]?\d+\.?\d*),([+-]?\d+\.?\d*))?',
+        re.IGNORECASE
+    )
+
+    # Mini position map: 150×100px = 150×100mm, origin bottom-left
+    _DRO_W = 150
+    _DRO_H = 100
+
+    # ── Probing panel ─────────────────────────────────────────────────────────
+    _PROBE_MODES = [("rectangle", "RECTANGLE"), ("corner", "CORNER"), ("z", "Z SURFACE")]
+    _PROBE_VAR_RE = re.compile(r'^\s*#<(\w+)>\s*=\s*(-?[\d.]+)\s*(?:;(.*))?$')
+
     def _build_probing_panel(self, parent):
-        label(parent, "── PROBING ──────────────────────────────────────────", GREEN,
-              anchor="w").pack(fill="x", padx=10, pady=(6, 4))
+        self._probe_mode = "rectangle"
+        self._probe_dir  = Path(__file__).parent / "probing"
+        self._probe_param_vars: dict[str, tk.StringVar] = {}
+        self._probe_mode_btns:  dict[str, ctk.CTkButton] = {}
+
+        hdr = tk.Frame(parent, bg=BLACK)
+        hdr.pack(fill="x", padx=6, pady=(4, 2))
+        label(hdr, "── PROBING", GREEN, anchor="w").pack(side="left", padx=(4, 10))
+        for key, text in self._PROBE_MODES:
+            b = ctk.CTkButton(hdr, text=text, font=FONT_SM, width=90,
+                              command=lambda k=key: self._set_probe_mode(k), **BTN)
+            b.pack(side="left", padx=2)
+            self._probe_mode_btns[key] = b
+
+        body = tk.Frame(parent, bg=BLACK)
+        body.pack(fill="x", padx=6, pady=(0, 4))
+
+        self._probe_canvas = tk.Canvas(body, width=160, height=130, bg=BLACK,
+                                       highlightthickness=0, bd=0, relief="flat")
+        self._probe_canvas.pack(side="left", padx=(0, 12), pady=2)
+
+        rhs = tk.Frame(body, bg=BLACK)
+        rhs.pack(side="left", fill="both", expand=True)
+        self._probe_params_frame = tk.Frame(rhs, bg=BLACK)
+        self._probe_params_frame.pack(fill="x")
+        self._probe_btn = ctk.CTkButton(rhs, text="▶  PROBE", font=FONT_SM, width=120,
+                                        command=self._run_probe, **BTN_HOT)
+        self._probe_btn.pack(anchor="w", pady=(8, 0))
+
+        self._set_probe_mode("rectangle")
+
+    def _set_probe_mode(self, mode: str):
+        self._probe_mode = mode
+        for k, b in self._probe_mode_btns.items():
+            b.configure(**(BTN_HOT if k == mode else BTN))
+
+        for w in self._probe_params_frame.winfo_children():
+            w.destroy()
+        self._probe_param_vars.clear()
+
+        tpl = self._probe_dir / f"{mode}.nc"
+        if tpl.exists():
+            for varname, val, comment in self._parse_probe_vars(tpl):
+                row = tk.Frame(self._probe_params_frame, bg=BLACK)
+                row.pack(fill="x", pady=1)
+                lbl = (comment or varname)[:24]
+                tk.Label(row, text=lbl, font=FONT_SM, bg=BLACK, fg=MID,
+                         anchor="w", width=24).pack(side="left")
+                sv = tk.StringVar(value=val)
+                tk.Entry(row, textvariable=sv, font=FONT_SM, width=8,
+                         bg=BLACK, fg=GREEN, insertbackground=GREEN,
+                         relief="flat", highlightthickness=1,
+                         highlightbackground=DIM, highlightcolor=GREEN
+                         ).pack(side="left", padx=(4, 0))
+                self._probe_param_vars[varname] = sv
+
+        self._draw_probe_diagram()
+
+    def _parse_probe_vars(self, path: Path) -> list[tuple[str, str, str]]:
+        result = []
+        for line in path.read_text().splitlines():
+            m = self._PROBE_VAR_RE.match(line)
+            if m:
+                result.append((m.group(1), m.group(2), (m.group(3) or "").strip()))
+        return result
+
+    def _draw_probe_diagram(self):
+        c = self._probe_canvas
+        c.delete("all")
+        W, H = 160, 130
+        mode = self._probe_mode
+        c.create_rectangle(0, 0, W - 1, H - 1, outline=DIM, width=1)
+
+        def arr(x1, y1, x2, y2, col=GREEN):
+            c.create_line(x1, y1, x2, y2, fill=col, arrow=tk.LAST, arrowshape=(7, 9, 3))
+
+        if mode == "rectangle":
+            mx, my = 24, 18
+            c.create_rectangle(mx, my, W - mx, H - my - 10, outline=GREEN, width=1)
+            cx, cy = W // 2, (H - 10) // 2
+            c.create_text(cx, cy, text="+", fill=GREEN, font=("Courier", 12, "bold"))
+            arr(W - mx + 16, cy,       W - mx + 2,  cy)        # →| right face
+            arr(mx - 16,     cy,       mx - 2,      cy)        # |← left face
+            arr(cx,          my - 14,  cx,           my - 2)   # ↓ back face
+            arr(cx,          H-my+4,   cx,           H-my-8)   # ↑ front face
+            c.create_text(cx, H - 6, text="find rectangle centre",
+                          fill=DIM, font=("Courier", 7))
+
+        elif mode == "corner":
+            ox, oy = 52, 102
+            c.create_line(ox, 22, ox, oy, fill=GREEN, width=1)   # X face (vertical)
+            c.create_line(ox, oy, 148, oy, fill=GREEN, width=1)  # Y face (horizontal)
+            c.create_oval(ox - 3, oy - 3, ox + 3, oy + 3, outline=GREEN, fill=GREEN)
+            arr(118, oy - 18, ox + 4, oy - 18)   # X probe: approach →left
+            arr(ox + 18, 42,  ox + 18, oy - 4)   # Y probe: approach ↓down
+            c.create_text(ox + 6, oy + 14, text="corner (probes +X +Y)",
+                          fill=DIM, font=("Courier", 7), anchor="w")
+
+        elif mode == "z":
+            cx = W // 2
+            c.create_line(22, 100, W - 22, 100, fill=GREEN, width=2)
+            arr(cx, 20, cx, 94)
+            c.create_text(cx + 14, 108, text="Z0", fill=GREEN, font=("Courier", 9, "bold"))
+            c.create_text(cx, H - 6, text="set Z zero at surface",
+                          fill=DIM, font=("Courier", 7))
+
+    def _patch_probe_template(self, path: Path, overrides: dict[str, str]) -> list[str]:
+        out = []
+        for line in path.read_text().splitlines():
+            m = self._PROBE_VAR_RE.match(line)
+            if m and m.group(1) in overrides:
+                comment = (m.group(3) or "").strip()
+                suffix = f"  ; {comment}" if comment else ""
+                out.append(f"#<{m.group(1)}> = {overrides[m.group(1)]}{suffix}")
+            else:
+                out.append(line)
+        return out
+
+    def _run_probe(self):
+        if self.ser is None:
+            messagebox.showwarning("Probe", "Not connected"); return
+        if self._streaming:
+            messagebox.showwarning("Probe", "Already streaming"); return
+        tpl = self._probe_dir / f"{self._probe_mode}.nc"
+        if not tpl.exists():
+            messagebox.showerror("Probe", f"Template not found:\n{tpl}"); return
+        overrides = {k: v.get() for k, v in self._probe_param_vars.items()}
+        patched = self._patch_probe_template(tpl, overrides)
+        self._loaded_lines = [strip_comments(ln).strip() for ln in patched
+                              if strip_comments(ln).strip()]
+        self._loaded_path = str(tpl)
+        self._start_stream()
+
+    def _build_position_map(self, parent):
+        """Small floating-cross position map, lives inside the jog panel."""
+        self._dro = tk.Canvas(parent, width=self._DRO_W, height=self._DRO_H,
+                              bg=BLACK, highlightthickness=0, bd=0, relief="flat")
+        self._dro.pack(anchor="nw")
+
+        self._dro.create_rectangle(0, 0, self._DRO_W - 1, self._DRO_H - 1, outline=DIM, width=1)
+        # Grid every 50mm
+        for x in range(0, self._DRO_W + 1, 50):
+            self._dro.create_line(x, 0, x, self._DRO_H, fill=DIM, dash=(2, 4))
+        for y in range(0, self._DRO_H + 1, 50):
+            self._dro.create_line(0, y, self._DRO_W, y, fill=DIM, dash=(2, 4))
+
+        # Origin label + dot
+        self._dro.create_text(3, self._DRO_H - 2, text="0,0",
+                              fill=DIM, font=("Courier", 7), anchor="sw")
+        self._dro.create_rectangle(0, self._DRO_H - 2, 2, self._DRO_H,
+                                   fill=MID, outline="")
+
+        # Floating cross — two short lines crossing at current position
+        S = 6  # arm length in px
+        self._dro_ch = self._dro.create_line(0, 0, 0, 0, fill=GREEN, width=1)
+        self._dro_cv = self._dro.create_line(0, 0, 0, 0, fill=GREEN, width=1)
+
+        self._update_dro()
+
+    def _update_dro(self):
+        x, y = self._mpos[0], self._mpos[1]
+        cx = max(0, min(self._DRO_W, x))
+        cy = self._DRO_H - max(0, min(self._DRO_H, y))  # flip Y (canvas Y down)
+        S = 6
+        self._dro.coords(self._dro_ch, cx - S, cy, cx + S, cy)
+        self._dro.coords(self._dro_cv, cx, cy - S, cx, cy + S)
 
     def _build_sd_panel(self, parent):
         frame = tk.Frame(parent, bg=BLACK)
@@ -366,8 +547,8 @@ class FluidNCApp(ctk.CTk):
         xy.pack(side="left")
 
         r0 = tk.Frame(xy, bg=BLACK); r0.pack()
-        tk.Label(r0, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)  # spacer
-        jog_btn(r0, "Y+  ▲", "Y",  1, side="left", padx=2, pady=2)
+        tk.Label(r0, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)
+        jog_btn(r0, "▲  Y+", "Y",  1, side="left", padx=2, pady=2)
 
         r1 = tk.Frame(xy, bg=BLACK); r1.pack()
         jog_btn(r1, "◀  X-", "X", -1, side="left", padx=2, pady=2)
@@ -375,21 +556,31 @@ class FluidNCApp(ctk.CTk):
         jog_btn(r1, "X+  ▶", "X",  1, side="left", padx=2, pady=2)
 
         r2 = tk.Frame(xy, bg=BLACK); r2.pack()
-        tk.Label(r2, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)  # spacer
-        jog_btn(r2, "Y-  ▼", "Y", -1, side="left", padx=2, pady=2)
+        tk.Label(r2, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)
+        jog_btn(r2, "▼  Y-", "Y", -1, side="left", padx=2, pady=2)
 
         # Z column
         z = tk.Frame(pads, bg=BLACK)
         z.pack(side="left", padx=(16, 0), anchor="center")
         label(z, "Z", GREEN).pack(pady=(0, 4))
-        jog_btn(z, "▲", "Z",  1, w=60, pady=2, fill="x")
-        jog_btn(z, "▼", "Z", -1, w=60, pady=2, fill="x")
+        jog_btn(z, "▲  Z+", "Z",  1, w=60, pady=2, fill="x")
+        jog_btn(z, "▼  Z-", "Z", -1, w=60, pady=2, fill="x")
 
-        # Keyboard bindings — suppress OS key-repeat via _keys_down set
+        # Position map — sits to the right of the Z column
+        map_col = tk.Frame(body, bg=BLACK)
+        map_col.pack(side="left", padx=(20, 0), anchor="n")
+        self._build_position_map(map_col)
+
+        # Keyboard bindings
         for seq in ("<KeyPress-Up>", "<KeyPress-Down>", "<KeyPress-Left>", "<KeyPress-Right>"):
             self.bind(seq, self._jog_key_press)
         for seq in ("<KeyRelease-Up>", "<KeyRelease-Down>", "<KeyRelease-Left>", "<KeyRelease-Right>"):
             self.bind(seq, self._jog_key_release)
+        # Shift updates speed mid-jog without stopping
+        for seq in ("<KeyPress-Shift_L>", "<KeyPress-Shift_R>"):
+            self.bind(seq, lambda e: self._jog_set_rapid(True))
+        for seq in ("<KeyRelease-Shift_L>", "<KeyRelease-Shift_R>"):
+            self.bind(seq, lambda e: self._jog_set_rapid(False))
 
     # ── Terminal toggle ────────────────────────────────────────────────────────
     def _toggle_term(self):
@@ -498,10 +689,29 @@ class FluidNCApp(ctk.CTk):
                     low = line.lower()
                     if low == "ok" or low.startswith("error") or low.startswith("alarm"):
                         self._ack_queue.put(line)
+                if line.startswith("<"):
+                    self._parse_status(line)
                 self._append(line, line_tag(line))
         except queue.Empty:
             pass
         self.after(50, self._drain)
+
+    def _poll_status(self):
+        if self.ser:
+            self.ser.write(b"?")
+        self.after(200, self._poll_status)
+
+    def _parse_status(self, line: str):
+        m = self._STATUS_RE.match(line)
+        if not m: return
+        px, py, pz = float(m.group(1)), float(m.group(2)), float(m.group(3))
+        # If WCO provided, it's WPos — convert to MPos
+        if m.group(4) is not None:
+            px += float(m.group(4))
+            py += float(m.group(5))
+            pz += float(m.group(6))
+        self._mpos = [px, py, pz]
+        self._update_dro()
 
     # ── Terminal ───────────────────────────────────────────────────────────────
     def _append(self, text: str, tag: str = "default"):
@@ -642,30 +852,53 @@ class FluidNCApp(ctk.CTk):
         self._stream_abort.set(); self._stream_paused.set()
 
     # ── Jogging ────────────────────────────────────────────────────────────────
-    _JOG_DIST = 500  # mm — far enough to sustain motion until cancel
+    # Pulse interval in ms. Distance per pulse is derived from feed so motion
+    # is continuous — pulses chain together in the planner with no gaps.
+    # 0x85 on release cancels the in-progress pulse instantly.
+    _JOG_INTERVAL = 150  # ms
+    _JOG_FEED_SLOW = 200
+    _JOG_FEED_FAST = 1000
 
     def _jog_start(self, axis: str, direction: int, rapid: bool = False):
         if self.ser is None: return
-        feed = 1000 if rapid else 200
-        sign = "+" if direction > 0 else ""
+        already = self._jog_active_axis is not None
         self._jog_active_axis = axis
         self._jog_active_dir  = direction
-        cmd = f"$J=G91 G21 {axis}{sign}{direction * self._JOG_DIST} F{feed}\n"
-        with self._write_lock:
-            self.ser.write(cmd.encode())
+        self._jog_rapid       = rapid
         self._jog_mode_lbl.configure(
             text=f"MOVING  {axis}{'+' if direction > 0 else '-'}  |  "
                  f"{'FAST' if rapid else 'SLOW'}",
             text_color=GREEN,
         )
+        if not already:
+            self._jog_pulse()
+
+    def _jog_pulse(self):
+        if self._jog_active_axis is None or self.ser is None: return
+        feed = self._JOG_FEED_FAST if self._jog_rapid else self._JOG_FEED_SLOW
+        dist = round(feed * self._JOG_INTERVAL / 60000, 4) * self._jog_active_dir
+        sign = "+" if dist >= 0 else ""
+        cmd  = f"$J=G91 G21 {self._jog_active_axis}{sign}{dist} F{feed}\n"
+        with self._write_lock:
+            self.ser.write(cmd.encode())
+        self.after(self._JOG_INTERVAL, self._jog_pulse)
 
     def _jog_stop(self):
         self._jog_active_axis = None
         self._jog_active_dir  = None
         if self.ser:
-            self.ser.write(b"\x85")  # real-time cancel — no lock, no newline
+            self.ser.write(b"\x85")  # real-time cancel — no lock, bypasses buffer
         self._jog_mode_lbl.configure(
             text="HOLD TO MOVE  |  SHIFT: FAST  |  CAPSLOCK: Z", text_color=MID)
+
+    def _jog_set_rapid(self, rapid: bool):
+        """Update speed mid-jog (Shift press/release)."""
+        self._jog_rapid = rapid
+        if self._jog_active_axis:
+            self._jog_mode_lbl.configure(
+                text=f"MOVING  {self._jog_active_axis}"
+                     f"{'+' if self._jog_active_dir and self._jog_active_dir > 0 else '-'}"
+                     f"  |  {'FAST' if rapid else 'SLOW'}")
 
     def _jog_key_press(self, event):
         if str(self.focus_get()) == str(self._cmd_entry): return
