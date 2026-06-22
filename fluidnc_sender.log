@@ -338,3 +338,227 @@ Traceback (most recent call last):
         (widgetName, self._w) + extra + self._options(cnf))
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 _tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 689, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 752, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 826, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 698, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 761, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 835, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 698, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 761, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 835, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 698, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 761, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 835, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 698, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 761, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 835, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 729, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 792, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 869, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 729, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 792, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 869, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 149, in _on_click
+    lbl._btn_command()
+    ~~~~~~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 725, in _open_sd_window
+    SDCardWindow(self)
+    ~~~~~~~~~~~~^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 788, in __init__
+    self._build()
+    ~~~~~~~~~~~^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 854, in _build
+    ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 3368, in __init__
+    Widget.__init__(self, master, 'frame', cnf, {}, extra)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2805, in __init__
+    self.tk.call(
+    ~~~~~~~~~~~~^
+        (widgetName, self._w) + extra + self._options(cnf))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: expected screen distance but got "0 8"
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 876, in callit
+    func(*args, **kw)
+    ~~~~^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 643, in <lambda>
+    self.after(20, lambda: self._jog_start(self._jog_active_axis, self._jog_active_dir, rapid))
+                           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 622, in _jog_start
+    sign = "+" if direction > 0 else ""
+                  ^^^^^^^^^^^^^
+TypeError: '>' not supported between instances of 'NoneType' and 'int'
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 876, in callit
+    func(*args, **kw)
+    ~~~~^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 643, in <lambda>
+    self.after(20, lambda: self._jog_start(self._jog_active_axis, self._jog_active_dir, rapid))
+                           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 622, in _jog_start
+    sign = "+" if direction > 0 else ""
+                  ^^^^^^^^^^^^^
+TypeError: '>' not supported between instances of 'NoneType' and 'int'
+Exception in Tkinter callback
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 2093, in __call__
+    return self.func(*args)
+           ~~~~~~~~~^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/tkinter/__init__.py", line 876, in callit
+    func(*args, **kw)
+    ~~~~^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 643, in <lambda>
+    self.after(20, lambda: self._jog_start(self._jog_active_axis, self._jog_active_dir, rapid))
+                           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/antonvarbenov/Documents/FluidNC-Sender/app.py", line 622, in _jog_start
+    sign = "+" if direction > 0 else ""
+                  ^^^^^^^^^^^^^
+TypeError: '>' not supported between instances of 'NoneType' and 'int'

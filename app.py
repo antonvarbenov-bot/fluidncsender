@@ -1,714 +1,737 @@
 #!/usr/bin/env python3
-"""FluidNC Sender v3 - Enhanced CNC Controller UI"""
-
+"""FluidNC Sender — Retro CNC Terminal"""
 from __future__ import annotations
-import json
-import queue
-import threading
-import time
-import tkinter as tk
-import tkinter.simpledialog
+import json, queue, re, threading, time
+import tkinter as tk, tkinter.simpledialog
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, font, messagebox, scrolledtext, ttk
-from typing import Callable, Optional
+from tkinter import filedialog, messagebox
+from typing import Optional
 
+import customtkinter as ctk
 import serial
 from serial.tools.list_ports import comports
 from xmodem import XMODEM
 
-# ── Application Constants ──────────────────────────────────────────────────────
-APP_NAME = "FluidNC Sender"
-BAUD = 115200
-HISTORY = Path.home() / ".fluidnc_sender" / "sd_history.json"
-GCODE_EXTS = {".nc", ".gcode", ".tap", ".ngc", ".gc", ".cnc"}
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
 
-# Serial communication timeouts
-SERIAL_TIMEOUT = 1
-CAPTURE_TIMEOUT = 6.0
-SD_QUERY_TIMEOUT = 10
-SD_SHOW_TIMEOUT = 15
+APP_NAME             = "FluidNC Sender"
+BAUD                 = 115200
+HISTORY              = Path.home() / ".fluidnc_sender" / "sd_history.json"
+GCODE_EXTS           = {".nc", ".gcode", ".tap", ".ngc", ".gc", ".cnc"}
+SERIAL_TIMEOUT       = 1
+CAPTURE_TIMEOUT      = 6.0
+SD_QUERY_TIMEOUT     = 10
 XMODEM_RECEIVE_DELAY = 0.8
-XMODEM_RETRY_COUNT = 8
+XMODEM_RETRY_COUNT   = 8
 
-# UI Colors (GitHub Dark Theme)
-BG = "#0d1117"
-BG2 = "#161b22"
-FG = "#c9d1d9"
-BORDER = "#30363d"
-C_OK = "#3fb950"
-C_ERROR = "#f85149"
-C_STATUS = "#8b949e"
-C_TX = "#58a6ff"
-C_MSG = "#d29922"
-C_ACCENT = "#238636"
-C_DANGER = "#b91c1c"
+BLACK  = "#000000"
+GREEN  = "#00ff41"
+DIM    = "#004400"
+MID    = "#00aa00"
+AMBER  = "#ffb000"
+RED    = "#ff3333"
 
-# Button styling constants
-BUTTON_PADDING = {"padx": 8, "pady": 2}
-BUTTON_PADDING_LG = {"padx": 10, "pady": 2}
+TERM_BG = BLACK
+C_OK    = GREEN
+C_ERR   = RED
+C_STAT  = MID
+C_TX    = GREEN
+C_MSG   = AMBER
+
+FONT    = ("Courier", 11)
+FONT_SM = ("Courier", 10)
+FONT_LG = ("Courier", 13, "bold")
+
+BTN     = dict(fg_color=BLACK, border_color=MID,   border_width=1, text_color=MID,   hover_color=DIM, corner_radius=0)
+BTN_HOT = dict(fg_color=BLACK, border_color=GREEN, border_width=1, text_color=GREEN, hover_color=DIM, corner_radius=0)
+BTN_RED = dict(fg_color=BLACK, border_color=RED,   border_width=1, text_color=RED,   hover_color="#220000", corner_radius=0)
 
 
-# ── Helper Functions ───────────────────────────────────────────────────────────
+# ── Helpers ────────────────────────────────────────────────────────────────────
 def line_tag(line: str) -> str:
-    """Determine the display tag/color for a serial response line."""
     s = line.strip()
-    if s == "ok":
-        return "ok"
-    if s.startswith("error") or s.startswith("ALARM"):
-        return "error"
-    if s.startswith("<"):
-        return "status"
-    if "MSG:ERR" in s:
-        return "error"
-    if "MSG:" in s:
-        return "msg"
+    if s == "ok":                                        return "ok"
+    if s.startswith("error") or s.startswith("ALARM"):  return "error"
+    if s.startswith("<"):                                return "status"
+    if "MSG:ERR" in s:                                   return "error"
+    if "MSG:" in s:                                      return "msg"
     return "default"
 
-
 def load_history() -> dict:
-    """Load upload history from disk."""
-    if not HISTORY.exists():
-        return {}
-    try:
-        return json.loads(HISTORY.read_text())
-    except (json.JSONDecodeError, IOError):
-        return {}
-
+    try:    return json.loads(HISTORY.read_text()) if HISTORY.exists() else {}
+    except: return {}
 
 def save_history(h: dict) -> None:
-    """Save upload history to disk."""
     try:
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(h, indent=2))
-    except IOError:
-        pass  # Silently ignore history save failures
-
+    except IOError: pass
 
 def strip_comments(line: str) -> str:
-    """Remove G-code comments (both parentheses and semicolon style)."""
     out, depth = [], 0
     for ch in line:
-        if ch == "(":
-            depth += 1
-            continue
-        if ch == ")":
-            depth = max(0, depth - 1)
-            continue
+        if ch == "(":  depth += 1; continue
+        if ch == ")":  depth = max(0, depth - 1); continue
         if depth == 0:
-            if ch == ";":
-                break
+            if ch == ";": break
             out.append(ch)
     return "".join(out)
 
-
 def is_m0(line: str) -> bool:
-    """Check if line contains M0/M00/M1/M01 (program stop/pause)."""
-    return any(t in strip_comments(line).upper().split() for t in ("M0", "M00", "M1", "M01"))
-
+    return any(t in strip_comments(line).upper().split() for t in ("M0","M00","M1","M01"))
 
 def is_gcode_file(name: str) -> bool:
-    """Check if filename is a G-code file."""
-    path = Path(name)
-    return path.suffix.lower() in GCODE_EXTS and not path.name.startswith(".")
+    p = Path(name)
+    return p.suffix.lower() in GCODE_EXTS and not p.name.startswith(".")
 
+_SD_FILE_RE = re.compile(r'^\[FILE:\s*([^|]+)\|', re.IGNORECASE)
 
-# ── UI Helper ──────────────────────────────────────────────────────────────────
-def create_button(parent: tk.Widget, text: str, command: Callable, **kwargs) -> tk.Button:
-    """Create a styled button with default theming."""
-    defaults = {
-        "relief": "flat",
-        "font": kwargs.pop("font", None),
-        "cursor": "hand2",
-        "bg": BG,
-        "fg": FG,
-    }
-    defaults.update(kwargs)
-    return tk.Button(parent, text=text, command=command, **defaults)
+def parse_sd_filename(line: str) -> Optional[str]:
+    m = _SD_FILE_RE.match(line.strip())
+    return m.group(1).strip() if m else None
+
+def sep(parent, color=DIM):
+    tk.Frame(parent, bg=color, height=1).pack(fill="x")
+
+def label(parent, text, color=MID, font=FONT_SM, **kw):
+    return ctk.CTkLabel(parent, text=text, font=font, text_color=color, fg_color=BLACK, **kw)
+
+def entry(parent, width=80, default=""):
+    v = tk.StringVar(value=default)
+    e = tk.Entry(parent, textvariable=v, font=FONT_SM, width=width//8,
+                 bg=BLACK, fg=GREEN, insertbackground=GREEN,
+                 relief="flat", highlightthickness=1,
+                 highlightbackground=DIM, highlightcolor=GREEN)
+    return e, v
 
 
 # ── Main Application ──────────────────────────────────────────────────────────
-class FluidNCApp(tk.Tk):
-    """Main FluidNC Sender application."""
-
+class FluidNCApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
-        self.geometry("860x620")
-        self.minsize(640, 420)
-        self.configure(bg=BG)
+        self.geometry("1000x680")
+        self.minsize(720, 480)
+        self.configure(fg_color=BLACK)
 
-        # Serial connection
         self.ser: Optional[serial.Serial] = None
-        self._write_lock = threading.Lock()
-
-        # Communication queues
-        self._rx_queue: queue.Queue[tuple] = queue.Queue()
-        self._ack_queue: queue.Queue[str] = queue.Queue()
-
-        # Reader thread control
-        self._reader_stop = threading.Event()
-        self._reader_pause = threading.Event()
-        self._reader_pause.set()
-
-        # Capture mode (for SD card queries)
+        self._write_lock   = threading.Lock()
+        self._rx_queue:  queue.Queue = queue.Queue()
+        self._ack_queue: queue.Queue = queue.Queue()
+        self._reader_stop  = threading.Event()
+        self._reader_pause = threading.Event(); self._reader_pause.set()
         self._cap_lines: list[str] = []
-        self._cap_done = threading.Event()
+        self._cap_done   = threading.Event()
         self._cap_active = False
-
-        # Streaming state
-        self._streaming = False
-        self._stream_paused = threading.Event()
-        self._stream_paused.set()
-        self._stream_abort = threading.Event()
-        self._loaded_path: Optional[str] = None
+        self._streaming  = False
+        self._stream_paused = threading.Event(); self._stream_paused.set()
+        self._stream_abort  = threading.Event()
+        self._loaded_path:  Optional[str] = None
         self._loaded_lines: list[str] = []
+        self._cmd_history:    list[str] = []
+        self._cmd_hist_idx    = -1
+        self._term_visible    = True
+        self._jog_active_axis: Optional[str] = None
+        self._jog_active_dir:  Optional[int] = None
+        self._keys_down: set[str] = set()
 
-        # Command history
-        self._cmd_history: list[str] = []
-        self._cmd_hist_idx = -1
-
-        self._build_widgets()
+        self._build()
         self._apply_state()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(50, self._drain)
 
-    def _build_widgets(self) -> None:
-        """Build the complete UI."""
-        mono = font.Font(family="Menlo", size=11)
-        mono_sm = font.Font(family="Menlo", size=10)
+    def _build(self):
+        # ── Top bar ──────────────────────────────────────────────────────────
+        top = ctk.CTkFrame(self, fg_color=BLACK, corner_radius=0)
+        top.pack(fill="x")
 
-        # ── Top bar (port selection, connect button) ──
-        bar = tk.Frame(self, bg=BG2, pady=6, padx=10)
-        bar.pack(fill="x")
+        label(top, "█ FLUIDNC SENDER", GREEN, FONT_LG).pack(side="left", padx=10, pady=6)
+        self._hdr_status = label(top, "[ OFFLINE ]", MID)
+        self._hdr_status.pack(side="right", padx=10)
 
-        tk.Label(bar, text="Port", bg=BG2, fg=FG, font=mono_sm).pack(side="left")
-        self._port_var = tk.StringVar()
-        self._port_cb = ttk.Combobox(
-            bar, textvariable=self._port_var, width=26, state="readonly"
+        sep(self, GREEN)
+
+        # ── Port row ─────────────────────────────────────────────────────────
+        row = ctk.CTkFrame(self, fg_color=BLACK, corner_radius=0)
+        row.pack(fill="x", padx=10, pady=4)
+
+        label(row, "PORT:").pack(side="left")
+        self._port_var  = tk.StringVar()
+        self._port_menu = ctk.CTkOptionMenu(
+            row, variable=self._port_var, values=[], font=FONT_SM, width=190,
+            fg_color=BLACK, button_color=DIM, button_hover_color=MID,
+            text_color=GREEN, dropdown_fg_color=BLACK,
+            dropdown_text_color=GREEN, dropdown_hover_color=DIM,
+            corner_radius=0,
         )
-        self._port_cb.pack(side="left", padx=4)
-        ttk.Button(bar, text="⟳", command=self._refresh_ports).pack(side="left")
+        self._port_menu.pack(side="left", padx=(4, 2))
+        ctk.CTkButton(row, text="⟳", width=28, font=FONT_SM,
+                      command=self._refresh_ports, **BTN).pack(side="left", padx=(0, 10))
 
-        self._conn_btn = tk.Button(
-            bar,
-            text="Connect",
-            command=self._toggle_connect,
-            bg=C_ACCENT,
-            fg="white",
-            relief="flat",
-            **BUTTON_PADDING_LG,
-            font=mono_sm,
-            cursor="hand2",
-        )
-        self._conn_btn.pack(side="left", padx=8)
+        self._conn_btn = ctk.CTkButton(row, text="[ CONNECT ]", font=FONT_SM,
+                                       width=120, command=self._toggle_connect, **BTN_HOT)
+        self._conn_btn.pack(side="left", padx=4)
 
-        self._conn_lbl = tk.Label(bar, text="● Disconnected", fg=C_STATUS, bg=BG2, font=mono_sm)
-        self._conn_lbl.pack(side="left")
+        sep_v = tk.Frame(row, bg=DIM, width=1)
+        sep_v.pack(side="left", fill="y", padx=8, pady=4)
 
-        create_button(
-            bar,
-            "Reset MCU",
-            self._reset_mcu,
-            bg=BG,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="right", padx=4)
-
-        create_button(
-            bar,
-            "SD Card",
-            self._open_sd_window,
-            bg=BG,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="right")
-
-        # ── File/Stream bar ──
-        fbar = tk.Frame(self, bg=BG, pady=4, padx=10)
-        fbar.pack(fill="x")
-
-        self._file_lbl = tk.Label(
-            fbar, text="No file loaded", fg=C_STATUS, bg=BG, font=mono_sm, anchor="w"
-        )
-        self._file_lbl.pack(side="left", fill="x", expand=True)
-
-        self._abort_btn = tk.Button(
-            fbar,
-            text="Abort",
-            command=self._abort_stream,
-            bg=C_DANGER,
-            fg="black",
-            relief="flat",
-            **BUTTON_PADDING,
-            font=mono_sm,
-            cursor="hand2",
-        )
-        self._abort_btn.pack(side="right", padx=2)
-
-        self._pause_btn = tk.Button(
-            fbar,
-            text="Pause",
-            command=self._toggle_pause,
-            bg=BG2,
-            fg=FG,
-            relief="flat",
-            **BUTTON_PADDING,
-            font=mono_sm,
-            cursor="hand2",
-        )
-        self._pause_btn.pack(side="right", padx=2)
-
-        self._start_btn = tk.Button(
-            fbar,
-            text="▶  Stream file",
-            command=self._start_stream,
-            bg=C_ACCENT,
-            fg="white",
-            relief="flat",
-            **BUTTON_PADDING_LG,
-            font=mono_sm,
-            cursor="hand2",
-        )
-        self._start_btn.pack(side="right", padx=2)
-
-        create_button(
-            fbar,
-            "Browse…",
-            self._browse,
-            bg=BG2,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="right", padx=4)
-
-        # ── Status bar ──
-        self._status_bar = tk.Label(
-            self, text="", bg=BG2, fg=C_STATUS, font=mono_sm, anchor="w", padx=10, pady=3
-        )
-        self._status_bar.pack(fill="x")
-
-        # ── Terminal output ──
-        self._term = scrolledtext.ScrolledText(
-            self,
-            bg=BG,
-            fg=FG,
-            font=mono,
-            insertbackground=FG,
-            state="disabled",
-            wrap="word",
-            relief="flat",
-            selectbackground="#264f78",
-        )
-        self._term.pack(fill="both", expand=True)
-
-        # Configure text tags for different message types
-        for tag, color in [
-            ("ok", C_OK),
-            ("error", C_ERROR),
-            ("status", C_STATUS),
-            ("tx", C_TX),
-            ("msg", C_MSG),
-            ("default", FG),
+        for text, cmd, tip in [
+            ("[ $X  UNLOCK ]",  "$X",  "Clear alarm / unlock"),
+            ("[ $H  HOME ]",    "$H",  "Run homing cycle"),
+            ("[ ?  STATUS ]",   "?",   "Query machine status"),
+            ("[ $$ SETTINGS ]", "$$",  "List all settings"),
         ]:
-            self._term.tag_configure(tag, foreground=color)
-        self._term.tag_configure(
-            "pause_banner", foreground=C_MSG, font=font.Font(family="Menlo", size=11, weight="bold")
-        )
+            b = ctk.CTkButton(row, text=text, font=FONT_SM, width=110,
+                              command=lambda c=cmd: self._send_cmd(c), **BTN)
+            b.pack(side="left", padx=2)
 
-        # ── Command entry ──
-        ebar = tk.Frame(self, bg=BG2, pady=6, padx=10)
-        ebar.pack(fill="x")
-        tk.Label(ebar, text=">", fg=C_TX, bg=BG2, font=mono).pack(side="left")
-        self._cmd_var = tk.StringVar()
-        self._cmd_entry = tk.Entry(
-            ebar,
-            textvariable=self._cmd_var,
-            bg=BG,
-            fg=FG,
-            insertbackground=FG,
-            font=mono,
-            relief="flat",
-            highlightthickness=1,
-            highlightcolor=C_TX,
-            highlightbackground=BORDER,
-        )
-        self._cmd_entry.pack(side="left", fill="x", expand=True, padx=6)
-        self._cmd_entry.bind("<Return>", lambda _: self._send_cmd())
-        self._cmd_entry.bind("<Up>", self._history_up)
+        ctk.CTkButton(row, text="[ RESET MCU ]", font=FONT_SM, width=120,
+                      command=self._reset_mcu, **BTN_RED).pack(side="right")
 
-        tk.Button(
-            ebar,
-            text="Send",
-            command=self._send_cmd,
-            bg=C_ACCENT,
-            fg="white",
-            relief="flat",
-            **BUTTON_PADDING_LG,
-            font=mono_sm,
-            cursor="hand2",
-        ).pack(side="right")
+        sep(self, DIM)
+
+        # ── Body (terminal left | main right) ────────────────────────────────
+        body = tk.Frame(self, bg=BLACK)
+        body.pack(fill="both", expand=True)
+
+        # Left: terminal panel
+        self._term_panel = tk.Frame(body, bg=BLACK, width=280)
+        self._term_panel.pack(side="left", fill="y")
+        self._term_panel.pack_propagate(False)
+        self._build_terminal(self._term_panel)
+
+        tk.Frame(body, bg=DIM, width=1).pack(side="left", fill="y")
+
+        # Right: main content
+        right = tk.Frame(body, bg=BLACK)
+        right.pack(side="left", fill="both", expand=True)
+
+        # Top: probing (blank for now)
+        self._build_probing_panel(right)
+        sep(right, DIM)
+
+        # Bottom row: SD card left, Jog right
+        bottom_row = tk.Frame(right, bg=BLACK)
+        bottom_row.pack(fill="both", expand=True)
+        self._build_sd_panel(bottom_row)
+        tk.Frame(bottom_row, bg=DIM, width=1).pack(side="left", fill="y")
+        self._build_jog_panel(bottom_row)
+
+        sep(self, DIM)
+
+        # ── Bottom status bar ─────────────────────────────────────────────────
+        bot = ctk.CTkFrame(self, fg_color=BLACK, corner_radius=0)
+        bot.pack(fill="x")
+        self._term_toggle = ctk.CTkButton(bot, text="[ TERM ▼ ]", font=FONT_SM,
+                                          width=100, command=self._toggle_term, **BTN)
+        self._term_toggle.pack(side="left", padx=10, pady=4)
+        self._status_bar = label(bot, "", MID, anchor="w")
+        self._status_bar.pack(side="left", padx=6, fill="x", expand=True)
 
         self._refresh_ports()
 
-    # ── Serial Port Management ─────────────────────────────────────────────────
-    def _refresh_ports(self) -> None:
-        """Refresh available serial ports."""
+    def _build_terminal(self, parent):
+        label(parent, "TERMINAL", MID, FONT_SM).pack(anchor="w", padx=6, pady=(4, 2))
+        self._term = tk.Text(parent, bg=BLACK, fg=MID, font=FONT_SM,
+                             state="disabled", wrap="word", relief="flat", bd=0,
+                             insertbackground=GREEN, selectbackground=DIM,
+                             highlightthickness=1, highlightbackground=DIM)
+        self._term.pack(fill="both", expand=True, padx=4)
+        for tag, color in [("ok", GREEN), ("error", RED), ("status", MID),
+                            ("tx", GREEN), ("msg", AMBER), ("default", MID)]:
+            self._term.tag_configure(tag, foreground=color)
+        self._term.tag_configure("pause_banner", foreground=AMBER, font=("Courier", 10, "bold"))
+
+        sep(parent, DIM)
+
+        cmd_row = tk.Frame(parent, bg=BLACK)
+        cmd_row.pack(fill="x", padx=4, pady=4)
+        tk.Label(cmd_row, text=">", font=FONT_LG, bg=BLACK, fg=GREEN).pack(side="left", padx=(0, 4))
+        self._cmd_var   = tk.StringVar()
+        self._cmd_entry = tk.Entry(cmd_row, textvariable=self._cmd_var, font=FONT_SM,
+                                   bg=BLACK, fg=GREEN, insertbackground=GREEN,
+                                   relief="flat", highlightthickness=1,
+                                   highlightbackground=DIM, highlightcolor=GREEN,
+                                   disabledbackground=BLACK)
+        self._cmd_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self._cmd_entry.bind("<Return>", lambda _: self._send_cmd())
+        self._cmd_entry.bind("<Up>",     self._history_up)
+        ctk.CTkButton(cmd_row, text="GO", font=FONT_SM, width=44,
+                      command=self._send_cmd, **BTN_HOT).pack(side="right", padx=(4, 0))
+
+    def _build_probing_panel(self, parent):
+        label(parent, "── PROBING ──────────────────────────────────────────", GREEN,
+              anchor="w").pack(fill="x", padx=10, pady=(6, 4))
+
+    def _build_sd_panel(self, parent):
+        frame = tk.Frame(parent, bg=BLACK)
+        frame.pack(side="left", fill="both", expand=True)
+
+        hdr = tk.Frame(frame, bg=BLACK)
+        hdr.pack(fill="x", padx=10, pady=(6, 2))
+        label(hdr, "── SD CARD ──────────────", GREEN).pack(side="left")
+
+        # File list + stream controls side by side
+        mid = tk.Frame(frame, bg=BLACK)
+        mid.pack(fill="both", expand=True, padx=10)
+        parent = frame  # remap so remaining .pack() calls target the right frame
+
+        # File list (left ~60%)
+        lf = tk.Frame(mid, bg=BLACK)
+        lf.pack(side="left", fill="both", expand=True)
+
+        sb = tk.Scrollbar(lf, bg=DIM, troughcolor=BLACK, activebackground=GREEN,
+                          relief="flat", bd=0, highlightthickness=0,
+                          elementborderwidth=0)
+        self._lb = tk.Listbox(lf, bg=BLACK, fg=MID, font=FONT_SM,
+                              selectbackground=DIM, selectforeground=GREEN,
+                              relief="flat", bd=0, highlightthickness=0,
+                              activestyle="none", yscrollcommand=sb.set, height=6)
+        sb.config(command=self._lb.yview)
+        sb.pack(side="right", fill="y")
+        self._lb.pack(side="left", fill="both", expand=True)
+        self._lb.bind("<<ListboxSelect>>", self._on_sd_select)
+        self._lb.bind("<Double-Button-1>", lambda _: self._run_sd())
+
+        # SD controls (right)
+        sd_ctrl = tk.Frame(mid, bg=BLACK, width=180)
+        sd_ctrl.pack(side="right", fill="y", padx=(8, 0))
+        sd_ctrl.pack_propagate(False)
+
+        self._sd_status = label(sd_ctrl, "", MID, anchor="w")
+        self._sd_status.pack(anchor="w", pady=(0, 4))
+
+        ctk.CTkButton(sd_ctrl, text="[ ⟳ REFRESH ]", font=FONT_SM, width=140,
+                      command=self._sd_refresh, **BTN).pack(fill="x", pady=1)
+        ctk.CTkButton(sd_ctrl, text="[ ↑ UPLOAD ]",  font=FONT_SM, width=140,
+                      command=self._sd_upload_dialog, **BTN).pack(fill="x", pady=1)
+
+        sep(sd_ctrl, DIM)
+
+        self._file_lbl = label(sd_ctrl, "NO FILE", MID, anchor="w")
+        self._file_lbl.pack(anchor="w", pady=(4, 2))
+
+        ctk.CTkButton(sd_ctrl, text="[ BROWSE ]",   font=FONT_SM, width=140,
+                      command=self._browse, **BTN).pack(fill="x", pady=1)
+
+        self._run_sd_btn = ctk.CTkButton(sd_ctrl, text="[ ▶ RUN SD ]", font=FONT_SM, width=140,
+                                         command=self._run_sd, state="disabled", **BTN_HOT)
+        self._run_sd_btn.pack(fill="x", pady=1)
+
+        sep(sd_ctrl, DIM)
+
+        self._start_btn = ctk.CTkButton(sd_ctrl, text="[ ▶ STREAM ]", font=FONT_SM, width=140,
+                                        command=self._start_stream, state="disabled", **BTN_HOT)
+        self._pause_btn = ctk.CTkButton(sd_ctrl, text="[ PAUSE ]",    font=FONT_SM, width=140,
+                                        command=self._toggle_pause, **BTN)
+        self._abort_btn = ctk.CTkButton(sd_ctrl, text="[ ABORT ]",    font=FONT_SM, width=140,
+                                        command=self._abort_stream, **BTN_RED)
+        for b in (self._start_btn, self._pause_btn, self._abort_btn):
+            b.pack(fill="x", pady=1)
+
+        self._sd_refresh()
+
+    def _build_jog_panel(self, parent):
+        frame = tk.Frame(parent, bg=BLACK)
+        frame.pack(side="left", fill="both", expand=True)
+
+        label(frame, "── JOG ──────────────────────────────────────────────", GREEN,
+              anchor="w").pack(fill="x", padx=10, pady=(6, 4))
+
+        body = tk.Frame(frame, bg=BLACK)
+        body.pack(fill="both", expand=True, padx=10, pady=4)
+
+        self._jog_mode_lbl = label(body, "HOLD TO MOVE  |  SHIFT: FAST  |  CAPSLOCK: Z", MID, anchor="w")
+        self._jog_mode_lbl.pack(fill="x", pady=(0, 10))
+
+        pads = tk.Frame(body, bg=BLACK)
+        pads.pack(anchor="w")
+
+        def jog_btn(parent, text, axis, direction, w=90, h=44, **pack_kw):
+            """tk.Label styled as jog button — reliable press/release on macOS."""
+            lbl = tk.Label(parent, text=text, font=FONT_SM, width=w//8, pady=h//8,
+                           bg=BLACK, fg=GREEN, relief="flat",
+                           highlightthickness=1, highlightbackground=DIM, cursor="hand2")
+            lbl.bind("<ButtonPress-1>",   lambda e: self._jog_start(axis, direction, bool(e.state & 0x1)))
+            lbl.bind("<ButtonRelease-1>", lambda e: self._jog_stop())
+            lbl.bind("<Enter>", lambda e: lbl.config(highlightbackground=GREEN))
+            lbl.bind("<Leave>", lambda e: lbl.config(highlightbackground=DIM))
+            lbl.pack(**pack_kw)
+            return lbl
+
+        # XY cross
+        xy = tk.Frame(pads, bg=BLACK)
+        xy.pack(side="left")
+
+        r0 = tk.Frame(xy, bg=BLACK); r0.pack()
+        tk.Label(r0, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)  # spacer
+        jog_btn(r0, "Y+  ▲", "Y",  1, side="left", padx=2, pady=2)
+
+        r1 = tk.Frame(xy, bg=BLACK); r1.pack()
+        jog_btn(r1, "◀  X-", "X", -1, side="left", padx=2, pady=2)
+        tk.Label(r1, text="·", font=FONT_LG, bg=BLACK, fg=DIM, width=11).pack(side="left", padx=2, pady=2)
+        jog_btn(r1, "X+  ▶", "X",  1, side="left", padx=2, pady=2)
+
+        r2 = tk.Frame(xy, bg=BLACK); r2.pack()
+        tk.Label(r2, width=11, bg=BLACK).pack(side="left", padx=2, pady=2)  # spacer
+        jog_btn(r2, "Y-  ▼", "Y", -1, side="left", padx=2, pady=2)
+
+        # Z column
+        z = tk.Frame(pads, bg=BLACK)
+        z.pack(side="left", padx=(16, 0), anchor="center")
+        label(z, "Z", GREEN).pack(pady=(0, 4))
+        jog_btn(z, "▲", "Z",  1, w=60, pady=2, fill="x")
+        jog_btn(z, "▼", "Z", -1, w=60, pady=2, fill="x")
+
+        # Keyboard bindings — suppress OS key-repeat via _keys_down set
+        for seq in ("<KeyPress-Up>", "<KeyPress-Down>", "<KeyPress-Left>", "<KeyPress-Right>"):
+            self.bind(seq, self._jog_key_press)
+        for seq in ("<KeyRelease-Up>", "<KeyRelease-Down>", "<KeyRelease-Left>", "<KeyRelease-Right>"):
+            self.bind(seq, self._jog_key_release)
+
+    # ── Terminal toggle ────────────────────────────────────────────────────────
+    def _toggle_term(self):
+        self._term_visible = not self._term_visible
+        if self._term_visible:
+            self._term_panel.pack(side="left", fill="y", before=self._term_panel.master.winfo_children()[1])
+            self._term_toggle.configure(text="[ TERM ▼ ]")
+        else:
+            self._term_panel.pack_forget()
+            self._term_toggle.configure(text="[ TERM ▶ ]")
+
+    # ── Ports ──────────────────────────────────────────────────────────────────
+    def _refresh_ports(self):
         ports = [p.device for p in comports()]
-        self._port_cb["values"] = ports
-        if ports and not self._port_var.get():
+        self._port_menu.configure(values=ports)
+        if ports and self._port_var.get() not in ports:
             self._port_var.set(ports[0])
 
-    # ── Connection Management ──────────────────────────────────────────────────
-    def _toggle_connect(self) -> None:
-        """Toggle serial connection."""
-        if self.ser is None:
-            self._connect()
-        else:
-            self._disconnect()
+    # ── Connection ─────────────────────────────────────────────────────────────
+    def _toggle_connect(self):
+        self._disconnect() if self.ser else self._connect()
 
-    def _connect(self) -> None:
-        """Establish serial connection."""
+    def _connect(self):
         port = self._port_var.get()
         if not port:
-            messagebox.showerror("No port", "Select a serial port first.")
-            return
-
+            messagebox.showerror("NO PORT", "Select a serial port first."); return
         try:
             self.ser = serial.Serial(port, BAUD, timeout=SERIAL_TIMEOUT)
         except serial.SerialException as e:
-            messagebox.showerror("Connection failed", str(e))
-            self.ser = None
-            return
-
-        self._reader_stop.clear()
-        self._reader_pause.set()
+            messagebox.showerror("CONNECTION FAILED", str(e)); self.ser = None; return
+        self._reader_stop.clear(); self._reader_pause.set()
         threading.Thread(target=self._reader_loop, name="reader", daemon=True).start()
-        self._append(f"=== Connected {port} @ {BAUD} ===", "ok")
+        self._append(f"=== CONNECTED  {port}  @  {BAUD} BAUD ===", "ok")
         self._apply_state()
 
-    def _disconnect(self) -> None:
-        """Close serial connection."""
+    def _disconnect(self):
         if self._streaming:
-            self._abort_stream()
-            time.sleep(0.3)
-
+            self._abort_stream(); time.sleep(0.3)
         self._reader_stop.set()
         if self.ser:
-            try:
-                self.ser.close()
-            except serial.SerialException:
-                pass
+            try: self.ser.close()
+            except serial.SerialException: pass
             self.ser = None
-
-        self._append("=== Disconnected ===", "status")
+        self._append("=== DISCONNECTED ===", "status")
         self._apply_state()
 
-    # ── Serial I/O ────────────────────────────────────────────────────────────
-    def _write_line(self, line: str) -> None:
-        """Send a G-code line."""
-        if self.ser is None:
-            return
+    # ── Serial I/O ─────────────────────────────────────────────────────────────
+    def _write_line(self, line: str):
+        if self.ser is None: return
         with self._write_lock:
-            self.ser.write((line.strip() + "\n").encode())
-            self.ser.flush()
+            self.ser.write((line.strip() + "\n").encode()); self.ser.flush()
 
-    def _write_raw(self, data: bytes) -> None:
-        """Send raw bytes."""
-        if self.ser is None:
-            return
+    def _write_raw(self, data: bytes):
+        if self.ser is None: return
         with self._write_lock:
-            self.ser.write(data)
-            self.ser.flush()
+            self.ser.write(data); self.ser.flush()
 
-    def _reader_loop(self) -> None:
-        """Background thread: read serial data and queue it."""
+    def _reader_loop(self):
         buf = b""
         while not self._reader_stop.is_set():
             self._reader_pause.wait()
             try:
                 chunk = self.ser.read(1)
             except (serial.SerialException, OSError):
-                self._rx_queue.put(("__disconnect__", ""))
-                return
-
-            if not chunk:
-                continue
-
+                self._rx_queue.put(("__disconnect__", "")); return
+            if not chunk: continue
             buf += chunk
             if chunk == b"\n":
-                line = buf.decode(errors="replace").strip()
-                buf = b""
-                if line:
-                    self._rx_queue.put(("line", line))
+                line = buf.decode(errors="replace").strip(); buf = b""
+                if line: self._rx_queue.put(("line", line))
 
-    # ── Capture Helper (for SD card queries) ───────────────────────────────────
+    # ── Capture ────────────────────────────────────────────────────────────────
     def capture_until_ok(self, cmd: str, timeout: float = CAPTURE_TIMEOUT) -> list[str]:
-        """Send command and capture all output lines until 'ok' is received."""
-        self._cap_lines = []
-        self._cap_done.clear()
-        self._cap_active = True
-        self._write_line(cmd)
-        self._cap_done.wait(timeout=timeout)
+        self._cap_lines = []; self._cap_done.clear(); self._cap_active = True
+        self._write_line(cmd); self._cap_done.wait(timeout=timeout)
         self._cap_active = False
         return list(self._cap_lines)
 
-    # ── Message Drain (UI update loop) ─────────────────────────────────────────
-    def _drain(self) -> None:
-        """Process queued messages from reader and streaming threads."""
+    # ── Drain ──────────────────────────────────────────────────────────────────
+    def _drain(self):
         try:
             while True:
                 kind, payload = self._rx_queue.get_nowait()
-
                 if kind == "__disconnect__":
-                    self._append("=== Connection lost ===", "error")
-                    self.ser = None
-                    self._streaming = False
-                    self._apply_state()
-                    break
-
+                    self._append("=== CONNECTION LOST ===", "error")
+                    self.ser = None; self._streaming = False; self._apply_state(); break
                 if kind == "__stream_done__":
-                    self._append(f"=== {payload} ===", "ok")
-                    self._streaming = False
-                    self._apply_state()
-                    continue
-
+                    self._append(f"=== {payload.upper()} ===", "ok")
+                    self._streaming = False; self._apply_state(); continue
                 if kind == "__stream_error__":
-                    self._append(f"!!! {payload}", "error")
-                    self._streaming = False
-                    self._apply_state()
-                    continue
-
+                    self._append(f"!!! {payload.upper()}", "error")
+                    self._streaming = False; self._apply_state(); continue
                 if kind == "__m0_pause__":
-                    self._append(f"⏸  M0 — action needed, then press Resume  [{payload}]", "pause_banner")
-                    self.bell()
-                    self._pause_btn.config(text="Resume")
-                    self._status_bar.config(text=f"Waiting for operator  {payload}", fg=C_MSG)
-                    continue
-
+                    self._append(f">>> M0 PAUSE  [{payload}]  PRESS RESUME", "pause_banner")
+                    self.bell(); self._pause_btn.configure(text="[ RESUME ]")
+                    self._status_bar.configure(text=f"OPERATOR HOLD  {payload}", text_color=AMBER); continue
                 if kind == "__progress__":
-                    self._status_bar.config(text=f"Streaming  {payload}", fg=C_OK)
-                    continue
-
-                # Regular serial line
+                    self._status_bar.configure(text=f"STREAMING  {payload}", text_color=GREEN); continue
                 line = payload
-
-                # Capture mode: collect lines for SD queries
                 if self._cap_active:
                     if line.strip().lower() == "ok":
-                        self._cap_active = False
-                        self._cap_done.set()
+                        self._cap_active = False; self._cap_done.set()
                     else:
                         self._cap_lines.append(line)
-
-                # Stream acknowledgment: look for ok/error/alarm responses
                 if self._streaming:
                     low = line.lower()
                     if low == "ok" or low.startswith("error") or low.startswith("alarm"):
                         self._ack_queue.put(line)
-
                 self._append(line, line_tag(line))
-
         except queue.Empty:
             pass
-
         self.after(50, self._drain)
 
-    # ── Terminal Display ───────────────────────────────────────────────────────
-    def _append(self, text: str, tag: str = "default") -> None:
-        """Append text to terminal with optional tag/color."""
+    # ── Terminal ───────────────────────────────────────────────────────────────
+    def _append(self, text: str, tag: str = "default"):
         self._term.configure(state="normal")
         self._term.insert("end", text + "\n", tag)
         self._term.see("end")
         self._term.configure(state="disabled")
 
-    # ── Command Input ──────────────────────────────────────────────────────────
-    def _send_cmd(self) -> None:
-        """Send user-entered command."""
+    def _send_cmd(self):
         line = self._cmd_var.get().strip()
-        if not line or self.ser is None:
-            return
+        if not line or self.ser is None: return
         if self._streaming:
-            messagebox.showwarning("Busy", "Pause the stream first.")
-            return
+            messagebox.showwarning("BUSY", "Pause the stream first."); return
+        self._cmd_history.append(line); self._cmd_hist_idx = -1
+        self._cmd_var.set(""); self._append(f"> {line}", "tx"); self._write_line(line)
 
-        self._cmd_history.append(line)
-        self._cmd_hist_idx = -1
-        self._cmd_var.set("")
-        self._append(f"> {line}", "tx")
-        self._write_line(line)
-
-    def _history_up(self, _event) -> None:
-        """Retrieve previous command from history."""
-        if not self._cmd_history:
-            return
+    def _history_up(self, _event):
+        if not self._cmd_history: return
         self._cmd_hist_idx = min(self._cmd_hist_idx + 1, len(self._cmd_history) - 1)
         self._cmd_var.set(self._cmd_history[-(self._cmd_hist_idx + 1)])
 
-    # ── File Streaming ────────────────────────────────────────────────────────
-    def _browse(self) -> None:
-        """Browse and load a G-code file."""
+    # ── SD Card ────────────────────────────────────────────────────────────────
+    def _sd_refresh(self):
+        self._sd_status.configure(text="QUERYING...", text_color=AMBER)
+        threading.Thread(target=self._sd_do_refresh, daemon=True).start()
+
+    def _sd_do_refresh(self):
+        if self.ser is None:
+            self.after(0, lambda: self._sd_status.configure(text="NOT CONNECTED", text_color=RED))
+            return
+        raw   = self.capture_until_ok("$SD/List", timeout=SD_QUERY_TIMEOUT)
+        files = [n for l in raw if (n := parse_sd_filename(l)) and is_gcode_file(n)]
+        self.after(0, lambda: self._sd_populate(files))
+
+    def _sd_populate(self, files: list[str]):
+        history = load_history()
+        known   = sorted([(f, history[f]) for f in files if f in history], key=lambda x: x[1], reverse=True)
+        unknown = sorted(f for f in files if f not in history)
+        ordered = [f for f, _ in known] + unknown
+        self._lb.delete(0, "end")
+        for f in ordered:
+            self._lb.insert("end", f"  {f.upper()}{' [*]' if f in history else ''}")
+        n = len(ordered)
+        self._sd_status.configure(
+            text=f"{n} FILE{'S' if n != 1 else ''}" if n else "NO FILES FOUND",
+            text_color=MID if n else AMBER,
+        )
+
+    def _on_sd_select(self, _=None):
+        has = bool(self._lb.curselection())
+        self._run_sd_btn.configure(state="normal" if has else "disabled")
+
+    def _sd_selected(self) -> Optional[str]:
+        sel = self._lb.curselection()
+        if not sel: return None
+        return self._lb.get(sel[0]).strip().removesuffix("[*]").strip().lower()
+
+    def _run_sd(self):
+        name = self._sd_selected()
+        if not name: return
+        if messagebox.askyesno("RUN ON SD", f"Execute  {name}  on SD card?"):
+            self._append(f"=== SD RUN: {name.upper()} ===", "msg")
+            self._write_line(f"$SD/Run={name}")
+
+    def _sd_upload_dialog(self):
+        path = filedialog.askopenfilename(
+            title="Choose G-code file to upload",
+            filetypes=[("G-code", "*.nc *.gcode *.tap *.ngc"), ("All files", "*.*")],
+        )
+        if not path: return
+        dest = tkinter.simpledialog.askstring(
+            "DESTINATION", "Filename on SD card:", initialvalue=Path(path).name)
+        if not dest: return
+        self._sd_status.configure(text=f"UPLOADING {dest.upper()}...", text_color=AMBER)
+        def worker():
+            self.sd_upload(path, dest)
+            self.after(800, self._sd_refresh)
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ── File Streaming ─────────────────────────────────────────────────────────
+    def _browse(self):
         path = filedialog.askopenfilename(
             title="Select G-code file",
             filetypes=[("G-code", "*.nc *.gcode *.tap *.ngc"), ("All files", "*.*")],
         )
-        if not path:
-            return
-
+        if not path: return
         try:
-            lines = [
-                l.rstrip("\n")
-                for l in Path(path).read_text().splitlines()
-                if l.strip() and not l.strip().startswith(";")
-            ]
+            lines = [l.rstrip("\n") for l in Path(path).read_text().splitlines()
+                     if l.strip() and not l.strip().startswith(";")]
         except IOError as e:
-            messagebox.showerror("Read error", f"Could not read file: {e}")
-            return
-
-        self._loaded_path = path
-        self._loaded_lines = lines
-        name = Path(path).name
-        self._file_lbl.config(text=f"{name}  ({len(lines)} lines)", fg=FG)
-        self._append(f"=== Loaded {name} ({len(lines)} lines) ===", "ok")
+            messagebox.showerror("READ ERROR", str(e)); return
+        self._loaded_path = path; self._loaded_lines = lines
+        name = Path(path).name.upper()
+        self._file_lbl.configure(text=f"{name}\n({len(lines)} LINES)", text_color=GREEN)
+        self._append(f"=== LOADED  {name}  ({len(lines)} LINES) ===", "ok")
         self._apply_state()
 
-    def _start_stream(self) -> None:
-        """Start streaming loaded G-code file."""
-        if not self._loaded_lines or self.ser is None:
-            return
-
-        self._stream_abort.clear()
-        self._stream_paused.set()
-        self._streaming = True
-        self._apply_state()
+    def _start_stream(self):
+        if not self._loaded_lines or self.ser is None: return
+        self._stream_abort.clear(); self._stream_paused.set()
+        self._streaming = True; self._apply_state()
         threading.Thread(target=self._stream_worker, name="streamer", daemon=True).start()
 
-    def _stream_worker(self) -> None:
-        """Background thread: stream G-code lines and wait for responses."""
+    def _stream_worker(self):
         total = len(self._loaded_lines)
         for i, line in enumerate(self._loaded_lines):
             self._stream_paused.wait()
-
             if self._stream_abort.is_set():
-                self._rx_queue.put(("__stream_done__", f"Aborted at line {i}/{total}"))
-                return
-
-            self._rx_queue.put(("line", f"> {line}"))
-            self._write_line(line)
-
+                self._rx_queue.put(("__stream_done__", f"Aborted at line {i}/{total}")); return
+            self._rx_queue.put(("line", f"> {line}")); self._write_line(line)
             try:
                 while True:
-                    resp = self._ack_queue.get(timeout=60)
-                    low = resp.lower()
-                    if low == "ok":
-                        break
+                    resp = self._ack_queue.get(timeout=60); low = resp.lower()
+                    if low == "ok": break
                     if low.startswith("error") or low.startswith("alarm"):
-                        self._rx_queue.put(("__stream_error__", f"Stream error: {resp}"))
-                        return
+                        self._rx_queue.put(("__stream_error__", f"Stream error: {resp}")); return
             except queue.Empty:
-                self._rx_queue.put(("__stream_error__", "Timeout waiting for ok"))
-                return
-
-            # Pause on M0 (program pause)
+                self._rx_queue.put(("__stream_error__", "Timeout waiting for ok")); return
             if is_m0(line):
                 self._stream_paused.clear()
                 self._rx_queue.put(("__m0_pause__", f"{i+1}/{total}"))
                 self._stream_paused.wait()
-
-            # Report progress periodically
             if i % 5 == 0 or i == total - 1:
                 self._rx_queue.put(("__progress__", f"{i+1}/{total}"))
-
         self._rx_queue.put(("__stream_done__", f"Complete — {total} lines sent"))
 
-    def _toggle_pause(self) -> None:
-        """Toggle stream pause."""
-        if not self._streaming:
-            return
-
+    def _toggle_pause(self):
+        if not self._streaming: return
         if self._stream_paused.is_set():
             self._stream_paused.clear()
-            self._pause_btn.config(text="Resume")
-            self._status_bar.config(text="Paused", fg=C_MSG)
+            self._pause_btn.configure(text="[ RESUME ]")
+            self._status_bar.configure(text="PAUSED", text_color=AMBER)
         else:
             self._stream_paused.set()
-            self._pause_btn.config(text="Pause")
+            self._pause_btn.configure(text="[ PAUSE ]")
 
-    def _abort_stream(self) -> None:
-        """Abort the current stream."""
-        self._stream_abort.set()
-        self._stream_paused.set()
+    def _abort_stream(self):
+        self._stream_abort.set(); self._stream_paused.set()
+
+    # ── Jogging ────────────────────────────────────────────────────────────────
+    _JOG_DIST = 500  # mm — far enough to sustain motion until cancel
+
+    def _jog_start(self, axis: str, direction: int, rapid: bool = False):
+        if self.ser is None: return
+        feed = 1000 if rapid else 200
+        sign = "+" if direction > 0 else ""
+        self._jog_active_axis = axis
+        self._jog_active_dir  = direction
+        cmd = f"$J=G91 G21 {axis}{sign}{direction * self._JOG_DIST} F{feed}\n"
+        with self._write_lock:
+            self.ser.write(cmd.encode())
+        self._jog_mode_lbl.configure(
+            text=f"MOVING  {axis}{'+' if direction > 0 else '-'}  |  "
+                 f"{'FAST' if rapid else 'SLOW'}",
+            text_color=GREEN,
+        )
+
+    def _jog_stop(self):
+        self._jog_active_axis = None
+        self._jog_active_dir  = None
+        if self.ser:
+            self.ser.write(b"\x85")  # real-time cancel — no lock, no newline
+        self._jog_mode_lbl.configure(
+            text="HOLD TO MOVE  |  SHIFT: FAST  |  CAPSLOCK: Z", text_color=MID)
+
+    def _jog_key_press(self, event):
+        if str(self.focus_get()) == str(self._cmd_entry): return
+        if self.ser is None: return
+        if event.keysym in self._keys_down: return  # suppress OS key-repeat
+        self._keys_down.add(event.keysym)
+        rapid  = bool(event.state & 0x1)
+        z_mode = bool(event.state & 0x2)
+        mapping = ({"Up": ("Z", 1), "Down": ("Z", -1)} if z_mode else
+                   {"Up": ("Y", 1), "Down": ("Y", -1), "Left": ("X", -1), "Right": ("X", 1)})
+        if event.keysym in mapping:
+            self._jog_start(*mapping[event.keysym], rapid=rapid)
+
+    def _jog_key_release(self, event):
+        self._keys_down.discard(event.keysym)
+        if not self._keys_down:
+            self._jog_stop()
+
+    # ── Quick commands ─────────────────────────────────────────────────────────
+    def _send_cmd(self, cmd: str):
+        if self.ser is None: return
+        self._write_line(cmd)
+        self._append(f"> {cmd}", "tx")
 
     # ── Reset MCU ──────────────────────────────────────────────────────────────
-    def _reset_mcu(self) -> None:
-        """Reset the MCU via RTS/DTR."""
-        if self.ser is None:
-            return
-        self._append("=== Resetting MCU ===", "msg")
-        self.ser.rts = True
-        self.ser.dtr = False
-        time.sleep(1)
-        self.ser.rts = False
+    def _reset_mcu(self):
+        if self.ser is None: return
+        self._append("=== MCU RESET ===", "msg")
+        self.ser.rts = True; self.ser.dtr = False; time.sleep(1); self.ser.rts = False
 
-    # ── UI State Management ────────────────────────────────────────────────────
-    def _apply_state(self) -> None:
-        """Update button states based on connection/streaming status."""
+    # ── State ──────────────────────────────────────────────────────────────────
+    def _apply_state(self):
         connected = self.ser is not None
         streaming = self._streaming
-        has_file = bool(self._loaded_lines)
+        has_file  = bool(self._loaded_lines)
 
-        def enable_widget(widget: tk.Widget, enabled: bool) -> None:
-            widget.config(state="normal" if enabled else "disabled")
-
-        # Update connection button
-        self._conn_btn.config(
-            text="Disconnect" if connected else "Connect", bg=C_DANGER if connected else C_ACCENT
+        self._conn_btn.configure(
+            text="[ DISCONNECT ]" if connected else "[ CONNECT ]",
+            **(BTN_RED if connected else BTN_HOT),
         )
-        self._conn_lbl.config(
-            text=f"● {self._port_var.get()}" if connected else "● Disconnected",
-            fg=C_OK if connected else C_STATUS,
+        self._hdr_status.configure(
+            text=f"[ ONLINE  {self._port_var.get()} ]" if connected else "[ OFFLINE ]",
+            text_color=GREEN if connected else MID,
         )
 
-        # Update streaming buttons
-        enable_widget(self._start_btn, connected and has_file and not streaming)
-        enable_widget(self._pause_btn, streaming)
-        enable_widget(self._abort_btn, streaming)
-        enable_widget(self._cmd_entry, connected and not streaming)
+        def s(w, on): w.configure(state="normal" if on else "disabled")
+        s(self._start_btn, connected and has_file and not streaming)
+        s(self._pause_btn, streaming)
+        s(self._abort_btn, streaming)
+        self._cmd_entry.config(state="normal" if (connected and not streaming) else "disabled")
 
         if not streaming:
-            self._pause_btn.config(text="Pause")
-            self._status_bar.config(text="Ready" if connected else "", fg=C_STATUS)
+            self._pause_btn.configure(text="[ PAUSE ]")
+            self._status_bar.configure(text="READY" if connected else "", text_color=MID)
 
-    # ── SD Card Window ────────────────────────────────────────────────────────
-    def _open_sd_window(self) -> None:
-        """Open the SD card management window."""
-        if self.ser is None:
-            messagebox.showinfo("Not connected", "Connect to the controller first.")
-            return
-        SDCardWindow(self)
-
-    # ── XModem Upload ────────────────────────────────────────────────────────
-    def sd_upload(self, local_path: str, dest_name: str) -> None:
-        """Upload a file to SD card via XModem."""
-        self._append(f"=== Uploading {Path(local_path).name} → {dest_name} ===", "msg")
-
-        # Pause reader to give XModem exclusive port access
-        self._reader_pause.clear()
-        time.sleep(0.15)
-        self.ser.reset_input_buffer()
-        self.ser.reset_output_buffer()
-
+    # ── XModem Upload ──────────────────────────────────────────────────────────
+    def sd_upload(self, local_path: str, dest_name: str):
+        self._append(f"=== UPLOADING  {Path(local_path).name.upper()}  ->  {dest_name.upper()} ===", "msg")
+        self._reader_pause.clear(); time.sleep(0.15)
+        self.ser.reset_input_buffer(); self.ser.reset_output_buffer()
         dest_name = dest_name.lstrip("/")
         self._write_line(f"$Xmodem/Receive=/sd/{dest_name}")
         time.sleep(XMODEM_RECEIVE_DELAY)
 
         def getc(size, timeout=1):
-            self.ser.timeout = timeout
-            d = self.ser.read(size)
-            return d or None
-
+            self.ser.timeout = timeout; d = self.ser.read(size); return d or None
         def putc(data, timeout=1):
             return self.ser.write(data) or None
 
@@ -717,302 +740,21 @@ class FluidNCApp(tk.Tk):
             with open(local_path, "rb") as f:
                 success = XMODEM(getc, putc).send(f, retry=XMODEM_RETRY_COUNT)
         except (IOError, OSError) as e:
-            self._rx_queue.put(("line", f"!!! Upload error: {e}"))
+            self._rx_queue.put(("line", f"!!! UPLOAD ERROR: {e}"))
         finally:
-            time.sleep(0.3)
-            self.ser.reset_input_buffer()
-            self.ser.timeout = SERIAL_TIMEOUT
-            self._reader_pause.set()  # Always resume reader
+            time.sleep(0.3); self.ser.reset_input_buffer()
+            self.ser.timeout = SERIAL_TIMEOUT; self._reader_pause.set()
 
         if success:
-            self._rx_queue.put(("line", f"=== Upload complete: {dest_name} ==="))
-            h = load_history()
-            h[dest_name] = datetime.now().isoformat()
-            save_history(h)
+            self._rx_queue.put(("line", f"=== UPLOAD COMPLETE: {dest_name.upper()} ==="))
+            h = load_history(); h[dest_name] = datetime.now().isoformat(); save_history(h)
         else:
-            self._rx_queue.put(("line", "!!! XModem transfer failed"))
+            self._rx_queue.put(("line", "!!! XMODEM TRANSFER FAILED"))
 
-    def _on_close(self) -> None:
-        """Handle window close."""
-        if self.ser:
-            self._disconnect()
+    def _on_close(self):
+        if self.ser: self._disconnect()
         self.destroy()
 
 
-# ── SD Card Window ────────────────────────────────────────────────────────────
-class SDCardWindow(tk.Toplevel):
-    """SD card browser and file management window."""
-
-    def __init__(self, app: FluidNCApp):
-        super().__init__(app)
-        self.app = app
-        self.title("SD Card")
-        self.geometry("500x440")
-        self.configure(bg=BG)
-        self.resizable(True, True)
-        self._build()
-        self._refresh()
-
-    def _build(self) -> None:
-        """Build SD card window UI."""
-        mono = font.Font(family="Menlo", size=11)
-        mono_sm = font.Font(family="Menlo", size=10)
-
-        # ── Toolbar ──
-        bar = tk.Frame(self, bg=BG2, pady=6, padx=10)
-        bar.pack(fill="x")
-
-        create_button(
-            bar, "⟳  Refresh", self._refresh, bg=BG2, fg=FG, font=mono_sm, **BUTTON_PADDING
-        ).pack(side="left")
-
-        create_button(
-            bar,
-            "↑  Upload",
-            self._upload,
-            bg=C_ACCENT,
-            fg="white",
-            font=mono_sm,
-            **BUTTON_PADDING_LG,
-        ).pack(side="right")
-
-        # ── File list ──
-        lf = tk.Frame(self, bg=BG)
-        lf.pack(fill="both", expand=True, padx=10, pady=(8, 0))
-
-        tk.Label(
-            lf,
-            text="G-code files on SD  (newest uploaded first)",
-            bg=BG,
-            fg=C_STATUS,
-            font=mono_sm,
-            anchor="w",
-        ).pack(fill="x", pady=(0, 4))
-
-        sb = ttk.Scrollbar(lf, orient="vertical")
-        self._lb = tk.Listbox(
-            lf,
-            bg=BG2,
-            fg=FG,
-            font=mono,
-            selectbackground="#264f78",
-            selectforeground="white",
-            relief="flat",
-            borderwidth=0,
-            highlightthickness=0,
-            activestyle="none",
-            yscrollcommand=sb.set,
-        )
-        sb.config(command=self._lb.yview)
-        sb.pack(side="right", fill="y")
-        self._lb.pack(side="left", fill="both", expand=True)
-        self._lb.bind("<Double-Button-1>", lambda _: self._run_sd())
-
-        # ── Status and action buttons ──
-        bbox = tk.Frame(self, bg=BG, pady=8, padx=10)
-        bbox.pack(fill="x")
-
-        self._status = tk.Label(bbox, text="", bg=BG, fg=C_STATUS, font=mono_sm, anchor="w")
-        self._status.pack(side="left", fill="x", expand=True)
-
-        create_button(
-            bbox,
-            "▶  Run on SD",
-            self._run_sd,
-            bg=C_ACCENT,
-            fg="white",
-            font=mono_sm,
-            **BUTTON_PADDING_LG,
-        ).pack(side="right", padx=(4, 0))
-
-        create_button(
-            bbox,
-            "▶  Stream locally",
-            self._stream_local,
-            bg=BG2,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING_LG,
-        ).pack(side="right", padx=4)
-
-        # ── SD job controls ──
-        ctrl = tk.Frame(self, bg=BG, padx=10, pady=(0, 8))
-        ctrl.pack(fill="x")
-
-        tk.Label(ctrl, text="SD job controls:", bg=BG, fg=C_STATUS, font=mono_sm).pack(
-            side="left"
-        )
-
-        create_button(
-            ctrl,
-            "⏸  Hold",
-            lambda: self.app._write_raw(b"!"),
-            bg=BG2,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="left", padx=(8, 2))
-
-        create_button(
-            ctrl,
-            "▶  Resume",
-            lambda: self.app._write_raw(b"~"),
-            bg=BG2,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="left", padx=2)
-
-        create_button(
-            ctrl,
-            "■  Stop",
-            self._stop_sd_job,
-            bg=C_DANGER,
-            fg="white",
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="left", padx=2)
-
-        create_button(
-            ctrl,
-            "Status",
-            lambda: self.app._write_line("$SD/Status"),
-            bg=BG2,
-            fg=FG,
-            font=mono_sm,
-            **BUTTON_PADDING,
-        ).pack(side="left", padx=2)
-
-    def _stop_sd_job(self) -> None:
-        """Stop SD job: hold, then soft reset."""
-        self.app._write_raw(b"!")
-        time.sleep(0.5)
-        self.app._write_raw(b"\x18")  # Ctrl-X soft reset
-
-    def _refresh(self) -> None:
-        """Refresh SD card file list."""
-        self._status.config(text="Querying SD card…", fg=C_STATUS)
-        self.update_idletasks()
-        threading.Thread(target=self._do_refresh, daemon=True).start()
-
-    def _do_refresh(self) -> None:
-        """Background: query SD card and populate list."""
-        raw = self.app.capture_until_ok("$SD/List", timeout=SD_QUERY_TIMEOUT)
-        files = [l.strip() for l in raw if is_gcode_file(l.strip())]
-        self.after(0, lambda: self._populate(files))
-
-    def _populate(self, files: list[str]) -> None:
-        """Populate file list sorted by upload history."""
-        history = load_history()
-
-        known = [(f, history[f.lstrip("/")]) for f in files if f.lstrip("/") in history]
-        unknown = [f for f in files if f.lstrip("/") not in history]
-        known.sort(key=lambda x: x[1], reverse=True)
-        ordered = [f for f, _ in known] + sorted(unknown)
-
-        self._lb.delete(0, "end")
-        for f in ordered:
-            mark = " ✓" if f.lstrip("/") in history else ""
-            self._lb.insert("end", f"  {f.lstrip('/')}{mark}")
-
-        n = len(ordered)
-        self._status.config(
-            text=(
-                f"{n} file{'s' if n != 1 else ''}"
-                + ("  · ✓ = uploaded from here" if history else "")
-                if n
-                else "No G-code files found on SD"
-            ),
-            fg=C_STATUS if n else C_MSG,
-        )
-
-    def _selected(self) -> Optional[str]:
-        """Get the selected filename."""
-        sel = self._lb.curselection()
-        if not sel:
-            messagebox.showinfo("No selection", "Select a file first.")
-            return None
-        return self._lb.get(sel[0]).strip().rstrip("✓").strip()
-
-    def _run_sd(self) -> None:
-        """Run selected file on SD card."""
-        name = self._selected()
-        if not name:
-            return
-        if messagebox.askyesno(
-            "Run on SD",
-            f"Run  {name}  from SD card?\n\n"
-            "Use the job controls in this window to Hold / Resume / Stop.",
-        ):
-            self.app._append(f"=== SD Run: {name} ===", "msg")
-            self.app._write_line(f"$SD/Run=/{name}")
-
-    def _stream_local(self) -> None:
-        """Load SD file locally via $SD/Show and stream it."""
-        name = self._selected()
-        if not name:
-            return
-        if not messagebox.askyesno(
-            "Stream locally",
-            f"Fetch  {name}  from SD and stream it over USB?\n\n"
-            "This uses $SD/Show to download the file contents,\n"
-            "then streams line-by-line from this computer.",
-        ):
-            return
-        self._status.config(text=f"Fetching {name}…", fg=C_MSG)
-        threading.Thread(target=self._do_stream_local, args=(name,), daemon=True).start()
-
-    def _do_stream_local(self, name: str) -> None:
-        """Background: fetch and stream SD file locally."""
-        lines = self.app.capture_until_ok(f"$SD/Show=/{name}", timeout=SD_SHOW_TIMEOUT)
-        if not lines:
-            self.after(0, lambda: messagebox.showerror("Empty", f"No content received for {name}"))
-            return
-
-        # Load into streamer and start
-        self.app._loaded_path = name
-        self.app._loaded_lines = [l for l in lines if l.strip() and not l.strip().startswith(";")]
-        self.app.after(
-            0,
-            lambda: (
-                self.app._file_lbl.config(
-                    text=f"{name}  ({len(self.app._loaded_lines)} lines)", fg=FG
-                ),
-                self.app._apply_state(),
-                self.app._start_stream(),
-                self.destroy(),
-            ),
-        )
-
-    def _upload(self) -> None:
-        """Browse and upload file to SD card."""
-        path = filedialog.askopenfilename(
-            parent=self,
-            title="Choose G-code file to upload",
-            filetypes=[("G-code", "*.nc *.gcode *.tap *.ngc"), ("All files", "*.*")],
-        )
-        if not path:
-            return
-
-        dest = tkinter.simpledialog.askstring(
-            "Destination name", "Filename on SD card:", initialvalue=Path(path).name, parent=self
-        )
-        if not dest:
-            return
-
-        self._status.config(text=f"Uploading {dest}…", fg=C_MSG)
-
-        def worker():
-            self.app.sd_upload(path, dest)
-            self.after(800, self._refresh)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-
-def main():
-    """Launch the application."""
-    FluidNCApp().mainloop()
-
-
 if __name__ == "__main__":
-    main()
+    FluidNCApp().mainloop()
